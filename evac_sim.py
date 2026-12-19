@@ -2,7 +2,8 @@
 import csv
 import sys
 
-from custom_components.grenz_evac.preview import Preview, scenario, valid
+from custom_components.grenz_evac.planner import valid
+from custom_components.grenz_evac.preview import Charger, Preview, Reading, scenario
 
 
 class FakeMQTT:
@@ -13,7 +14,10 @@ class FakeMQTT:
         self.preview = Preview()
 
     def receive(self, topic, now, frame, retained=False):
-        if topic != self.topic or retained:
+        if (topic != self.topic or retained is not False
+                or not isinstance(frame, tuple) or len(frame) != 4
+                or not all(isinstance(r, Reading) and r.retained is False for r in frame[:3])
+                or not isinstance(frame[3], Charger)):
             return self.preview.reject("untrusted simulation frame")
         return self.preview.sample(now, *frame)
 
@@ -33,18 +37,30 @@ class Transition:
     def step(self, now, status, feedback, target=None, override=False):
         if self.fault:
             return self.state
-        if (not valid(now) or self.last is not None and not 0 < now - self.last <= 10
-                or feedback is None or feedback.stamp != now or override
-                or feedback.plugged is not True or feedback.mode not in (1, 3)
+        if override is not False:
+            return self.fail("operator intervention")
+        if not isinstance(feedback, Charger) or feedback.plugged is not True:
+            return self.fail("missing feedback or disconnected")
+        if (not valid(now) or not valid(feedback.stamp) or feedback.stamp != now
+                or self.last is not None and not 0 < now - self.last <= 10):
+            return self.fail("stale or out-of-order feedback")
+        if (type(feedback.mode) is not int or feedback.mode not in (1, 3)
                 or status not in ("running", "stopped")):
-            return self.fail("missing, interrupted or out-of-order feedback")
+            return self.fail("unknown mode or status")
         self.last = now
         currents = feedback.currents
         if (not isinstance(currents, tuple) or len(currents) != 3
                 or not all(valid(x) and 0 <= x <= 16 for x in currents)):
             return self.fail("invalid current")
+        if self.state == "verified" and feedback.mode != self.target:
+            return self.fail("mode mismatch")
+        if status == "running" and self.state in ("idle", "restart requested", "verified"):
+            if (sum(x >= 6 for x in currents) != feedback.mode
+                    or any(0 < x < 6 for x in currents)):
+                return self.fail("current mismatch")
         if target is not None:
-            if (self.state not in ("idle", "verified") or target not in (1, 3)
+            if (self.state not in ("idle", "verified") or type(target) is not int
+                    or target not in (1, 3)
                     or target == feedback.mode or status != "running"
                     or self.selected is not None and now - self.selected < 300):
                 return self.fail("invalid or excessive transition")
@@ -64,7 +80,8 @@ class Transition:
                 return self.state
             self.state = "zero hold"
             if any(currents):
-                self.zero = None
+                if self.zero is not None:
+                    return self.fail("current returned during zero hold")
             elif self.zero is None:
                 self.zero = now
             elif now - self.zero >= 5:
@@ -77,9 +94,6 @@ class Transition:
         elif feedback.mode != self.target:
             return self.fail("mode mismatch")
         elif status == "running":
-            if (sum(x >= 6 for x in currents) != self.target
-                    or any(0 < x < 6 for x in currents)):
-                return self.fail("current mismatch")
             self.state = "verified"
         elif self.state == "verified" or any(currents):
             return self.fail("unexpected stop or current")

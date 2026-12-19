@@ -1,7 +1,7 @@
 """Timestamped meter boundary shared by Home Assistant and offline replay."""
 from dataclasses import dataclass
 
-from .planner import Planner, Settings, valid
+from .planner import MAX_EV_W, Planner, Settings, valid
 
 
 @dataclass(frozen=True)
@@ -12,8 +12,12 @@ class Reading:
     retained: bool = False
 
     def watts(self):
-        if self.retained or self.unit not in ("W", "kW") or not valid(self.value):
-            raise ValueError("invalid or retained power")
+        if self.retained is not False:
+            raise ValueError("retained power")
+        if self.unit not in ("W", "kW"):
+            raise ValueError("expected W or kW")
+        if not valid(self.value):
+            raise ValueError("invalid power")
         return self.value * (1000 if self.unit == "kW" else 1)
 
 
@@ -27,12 +31,14 @@ class Charger:
     def check(self, watts):
         if self.plugged is not True:
             raise ValueError("disconnected")
-        if (self.mode not in (1, 3) or len(self.currents) != 3
+        if (type(self.mode) is not int or self.mode not in (1, 3)
+                or not isinstance(self.currents, tuple) or len(self.currents) != 3
                 or not all(valid(x) and 0 <= x <= 16 for x in self.currents)):
             raise ValueError("unknown charger feedback")
         active = sum(x >= 0.3 for x in self.currents)
         total = sum(self.currents)
         if ((active and active != self.mode) or (watts > 0) != bool(active)
+                or any(0 < x < 0.3 for x in self.currents)
                 or not 207 * total <= watts <= 253 * total):
             raise ValueError("conflicting phase feedback")
 
@@ -48,27 +54,42 @@ class Preview:
         self.values = None
         return self.planner.stop(reason)
 
-    def sample(self, now, grid, battery, ev, charger=None):
+    def sample(self, now, grid, battery, ev, charger=None, *, clock=None):
         self.age = None
         try:
             readings = (grid, battery, ev)
+            if not all(isinstance(r, Reading) for r in readings):
+                raise ValueError("missing power measurement")
             stamps = tuple(r.stamp for r in readings)
             if charger is not None:
                 stamps += (charger.stamp,)
             if not all(valid(t) for t in (now, *stamps)):
                 raise ValueError("invalid timestamp")
+            if max(stamps) > now:
+                raise ValueError("future measurement")
             self.age = now - min(stamps)
-            if max(stamps) > now or self.age > 60 or max(stamps) - min(stamps) > 15:
-                raise ValueError("stale, future or unsynchronised sources")
-            if self.stamps and any(a <= b for a, b in zip(stamps, self.stamps)):
-                raise ValueError("waiting for new measurements")
+            if self.age > 60:
+                raise ValueError("stale measurement")
+            if max(stamps) - min(stamps) > 15:
+                raise ValueError("sources more than 15 s apart")
+            if self.stamps:
+                if len(stamps) != len(self.stamps):
+                    raise ValueError("source set changed")
+                for name, stamp, previous in zip(("grid", "battery", "EV", "feedback"),
+                                                 stamps, self.stamps):
+                    if stamp <= previous:
+                        raise ValueError(f"waiting for new {name} measurement")
+                    if stamp - previous > 30:
+                        self.planner.stop("measurement gap")
             self.stamps = stamps
             self.values = tuple(r.watts() for r in readings)
             if charger is not None:
                 charger.check(self.values[2])
-            if self.values[2] < 0 or any(abs(x) >= 1e6 for x in self.values):
+            if not 0 <= self.values[2] <= MAX_EV_W:
+                raise ValueError("EV draw outside preview range")
+            if any(abs(x) >= 1e6 for x in self.values):
                 raise ValueError("invalid power range")
-            return self.planner.update(now, *self.values)
+            return self.planner.update(now if clock is None else clock, *self.values)
         except (AttributeError, TypeError, ValueError) as error:
             return self.reject(str(error) or "missing telemetry")
 

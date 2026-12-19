@@ -2,6 +2,8 @@
 from dataclasses import dataclass
 from math import isfinite
 
+MAX_EV_W = 3 * 16 * 253  # Envelope of the supported vehicle preview.
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -61,10 +63,11 @@ class Planner:
         self.last = self.changed = None
         self.stop("initialising")
 
-    def stop(self, reason):
+    def stop(self, reason, budget=None):
         # Keep the previous selection and cooldown across interruptions.
         self.running = False
-        self.pending = self.budget = None
+        self.pending = None
+        self.budget = budget
         return Plan(0, 0, 0, reason)
 
     def update(self, now, grid, battery, ev=0):
@@ -73,15 +76,14 @@ class Planner:
         if self.last is not None and now - self.last > 30:
             self.stop("sampling gap")
         self.last = now
-        if not all(valid(x) and abs(x) < 1e6 for x in (grid, battery, ev)) or ev < 0:
+        if (not all(valid(x) and abs(x) < 1e6 for x in (grid, battery, ev))
+                or not 0 <= ev <= MAX_EV_W):
             return self.stop("invalid telemetry")
         s = self.settings
         gross = ev - grid - max(0, battery)
         self.budget = max(0, gross - s.reserve_w)
         if self.budget < (s.fixed_phases or 1) * s.min_a * s.volts:
-            result = self.stop("insufficient surplus")
-            self.budget = max(0, gross - s.reserve_w)
-            return result
+            return self.stop("insufficient surplus", self.budget)
         threshold = s.down if self.mode == 3 else s.up
         target = s.fixed_phases or (3 if gross >= threshold else 1)
         remaining = 0

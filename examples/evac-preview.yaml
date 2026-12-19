@@ -10,3 +10,9 @@ template:
         unique_id: grenz_evac_preview_phases
         availability: "{{ has_value('sensor.grenz_evac_suggested_power') }}"
         state: "{{ state_attr('sensor.grenz_evac_suggested_power', 'phases') }}"
+      - name: Grenz EVAC measured power
+        unique_id: grenz_evac_preview_measured
+        unit_of_measurement: W
+        device_class: power
+        availability: "{{ has_value('sensor.grenz_evac_suggested_power') and state_attr('sensor.grenz_evac_suggested_power', 'measured_ev_w') is number }}"
+        state: "{{ state_attr('sensor.grenz_evac_suggested_power', 'measured_ev_w') }}"

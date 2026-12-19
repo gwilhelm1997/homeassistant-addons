@@ -7,37 +7,55 @@ views:
       - type: markdown
         content: |
           {% set e = 'sensor.grenz_evac_suggested_power' %}
+          {% macro watts(value) -%}
+          {{ (value | round(1) ~ ' W') if value is number else '—' }}
+          {%- endmacro %}
           {% if has_value(e) %}
           **{{ 'SIMULATION · Synthetic data' if state_attr(e, 'simulated') else 'SITE METERS · Read only' }}**
 
+          {% if state_attr(e, 'inputs_valid') %}
           # {{ states(e) }} W suggested
-
-          {{ state_attr(e, 'phases') }} phases · {{ state_attr(e, 'amps_per_phase') }} A per phase
+          {% if states(e) | float(0) > 0 %}
+          {{ state_attr(e, 'phases') }} phase{{ 's' if state_attr(e, 'phases') == 3 else '' }} · {{ state_attr(e, 'amps_per_phase') }} A per phase
+          {% endif %}
+          {% else %}
+          # Suggestion paused
+          {% endif %}
 
           **{{ state_attr(e, 'reason') }}**
           {% if state_attr(e, 'remaining_s') %}
-          Earliest change in {{ state_attr(e, 'remaining_s') }} s if conditions hold.
+          Next target · {{ state_attr(e, 'pending_phases') }}φ in at least {{ state_attr(e, 'remaining_s') }} s
           {% endif %}
 
-          | Balance | Reading |
+          {% set grid = state_attr(e, 'grid_import_w') %}
+          {% set battery = state_attr(e, 'battery_power_w') %}
+          {% set age = state_attr(e, 'oldest_source_s') %}
+          | Power balance | Watts |
           |:--|--:|
-          {% for key, label in [('grid_import_w', 'Grid (+ import / − export)'), ('battery_discharge_w', 'Battery discharge'), ('measured_ev_w', 'EV draw¹'), ('budget_w', 'Available after reserve')] %}
-          | {{ label }} | {{ state_attr(e, key) ~ ' W' if state_attr(e, key) is number else '—' }} |
-          {% endfor %}
+          | {{ 'Grid export' if grid is number and grid < 0 else 'Grid import' }} | {{ watts(grid | abs if grid is number else none) }} |
+          | {{ 'Battery charging' if battery is number and battery < 0 else 'Battery discharge' }} | {{ watts(battery | abs if battery is number else none) }} |
+          | EV draw | {{ 'Assumed zero' if state_attr(e, 'assumed_zero_ev') else watts(state_attr(e, 'measured_ev_w')) }} |
+          | Export reserve | {{ watts(state_attr(e, 'reserve_w')) }} |
+          | **Available** | **{{ watts(state_attr(e, 'budget_w')) }}** |
 
-          Oldest input · {{ state_attr(e, 'oldest_source_s') | round(1) ~ ' s' if state_attr(e, 'oldest_source_s') is number else 'unknown' }}
+          Oldest input · {{ age | round(1) ~ ' s' if age is number else 'unknown' }}
+
+          EVAC {{ state_attr(e, 'model_kw') }} kW · {{ 'Fixed ' ~ state_attr(e, 'fixed_phases') ~ 'φ' if state_attr(e, 'fixed_phases') else 'Automatic preview' }}
           {% else %}
           **Preview unavailable**
           {% endif %}
 
-          ¹ Assumes zero before installation. No commands sent.
+          Read only · No commands sent
       - type: history-graph
-        title: Suggested power · Preview only
+        title: Suggested and measured power
         hours_to_show: 1
         entities:
-          - sensor.grenz_evac_suggested_power
+          - entity: sensor.grenz_evac_suggested_power
+            name: Suggested
+          - entity: sensor.grenz_evac_measured_power
+            name: EV draw
       - type: history-graph
-        title: Suggested phases · Preview only
+        title: Suggested phases
         hours_to_show: 1
         entities:
           - sensor.grenz_evac_suggested_phases
