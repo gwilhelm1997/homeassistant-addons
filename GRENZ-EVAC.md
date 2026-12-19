@@ -1,22 +1,117 @@
-# Grenz EVAC solar preview 0.1.0
+# Grenz EVAC solar preview 0.2.0
 
-Read-only HA sensor, usable before the charger arrives. Companion to YpsilonTM/homeassistant-addons (sigenevlocal2mqtt). This preview does not require the bridge, send commands or provide electrical protection.
+Read-only Home Assistant companion for the Sigen EVAC 22 4G T2-WH and the
+11 kW variant. Power is a suggestion for a three-phase site and a Model Y
+RWD under conservative assumptions. No control services, broker connection,
+cloud, inverter, vehicle account or charger required. Never automate a charger
+from these states. They provide no electrical protection or phase headroom check.
 
-Copy custom_components/grenz_evac into /config/custom_components/grenz_evac. Merge into the existing sensor list in configuration.yaml, replace both example IDs, check configuration and restart.
+## Try synthetic data first
+
+1. Back up your HA configuration. Copy only `custom_components/grenz_evac`
+   into `/config/custom_components/grenz_evac`. Leave the add-ons alone.
+2. Merge [example YAML](examples/evac-preview.yaml) into configuration.yaml,
+   appending the list entries under any existing sensor and template keys.
+   Use one preview instance. Check configuration and restart HA.
+3. Create a separate empty dashboard. Paste [dashboard YAML](examples/evac-dashboard.yaml)
+   into its raw configuration editor. Check the two entity IDs if HA assigned suffixes.
+   History needs Recorder with these entities included. The charts show suggestions.
+4. Look for **SIMULATION**. The synthetic day repeats every 20 minutes
+   with a sample every 10 seconds. Expect zero at dawn, then around 90 seconds a 2,760 W suggestion for
+   3,100 W export. Later, three-phase surplus gives way to loads, discharge,
+   unplugging, conflicting mode feedback and a delayed meter. No real data is used.
+
+To roll back, remove the trial dashboard, restore the previous YAML and component
+directory (remove the new directory for a first install), check configuration
+and restart. Remove orphaned trial entities from the registry if desired.
+
+## Optional site meter preview
+
+Replace just the example sensor entry. Use your own local IDs. Keep synthetic and
+site configurations separate. Never commit local configuration.
 
 ```yaml
 sensor:
   - platform: grenz_evac
-    grid_power: sensor.net_grid_power
-    battery_power: sensor.net_battery_power
+    grid_power: sensor.example_site_net
+    battery_power: sensor.example_battery_net
     invert_grid: false
     invert_battery: false
-    # charger_power: sensor.ev_real_power
+    # charger_power: sensor.example_measured_ev
+    settings:
+      model_kw: 22
+      fixed_phases: 0
+      volts: 230
+      min_a: 6
+      max_a: 16
+      reserve_w: 250
+      start_s: 60
+      dwell_s: 90
+      cooldown_s: 300
+      up_w: 0
+      down_w: 0
 ```
 
-Use signed three-phase net grid power (import positive) and signed battery power (discharge positive), W or kW. Invert if reversed. Use sources reporting at least every 60 s. Leave charger_power absent before installation. Once installed, use positive measured EV watts included in grid readings, never a requested setpoint. Charger telemetry should be zero when idle. Check the sensor's phases, amps_per_phase and reason attributes in Developer Tools. Compare with measured export over a sunny day.
+Use signed whole-site grid including EV (+ import) and battery (+ discharge).
+Choose inversion only after checking signs. Use W or kW. Omit charger_power
+only before installation, when EV draw is assumed zero. Otherwise use measured
+nonnegative AC watts including zero while idle, never a current setpoint.
+Site mode only sees these meters. It cannot detect plug state or wiring.
 
-Assumptions: 230 V, 6–16 A per phase, 250 W export reserve. Available watts = charger draw minus grid import minus battery discharge minus reserve. Start after 60 s stable. Request three phases above or at 4850 W before reserve, retain down to 4390 W. Phase changes require 90 s sustained and 300 s since last selection. Below minimum, output falls to zero immediately. Grid and battery readings can lag. This cannot guarantee zero imports or battery protection. No per-phase fuse modelling or live actuation.
+Each poll needs new, distinct source measurements since startup, no older than
+60 seconds, within 15 seconds of each other. Supply a timezone-aware ISO 8601
+`measurement_time` attribute, especially for unchanged readings. Otherwise HA
+last_updated is a proxy. A repeated last_reported does not count. Slow or
+unchanged sources may keep the preview at zero. Restored or explicitly retained
+states are rejected. HA cannot always identify a retained MQTT payload or
+distinguish unrelated attribute updates from a genuine measurement. Do not
+use unvalidated bridge entities. Use trusted source timestamps. There are no
+local-time schedules. Elapsed times use epoch seconds across NZ daylight saving.
 
-Run from repository root: python3 -B -m unittest discover -s tests -p test_grenz.py
-Hardware milestone: record EVAC model, firmware and add-on release. Compare requested and measured currents on all phases. Confirm manufacturer's allowed switching conditions, plugged-in restrictions and restart behaviour before adding any control path. Never bind preview directly to charger commands.
+Budget = measured EV − grid − positive battery discharge − reserve, floored at
+zero. Whole amps round down. Both models allow 6–16 A settings only. Voltage
+range is 207–253 V. Fixed phases 1 or 3 bypass selection, 0 uses hysteresis.
+Thresholds are gross W before reserve. Zero derives down from the three-phase
+minimum plus reserve (4,390 W), and up from down plus twice the voltage
+(4,850 W). Require up > down ≥ minimum including reserve. Timers must be
+positive integer seconds. Invalid data and gaps over 30 seconds reset stability.
+Selection cooldown survives interruptions in memory only. A restart discards
+it and waits for new readings. Meter lag can still allow imports or discharge.
+
+## Reproduce checks from repository root
+
+```sh
+python -B -m unittest discover -s tests -p 'test_grenz*.py'
+python -B evac_sim.py > day.csv
+# In a disposable Linux Python 3.14 environment
+python -m pip install homeassistant==2026.12.3
+python tests/ha_smoke.py
+python tests/ha_smoke.py --simulate
+```
+
+The fake subscription receives typed synthetic frames only. It does not
+implement MQTT transport. The independent Transition test model uses fictional
+5 s zero hold, 30 s overall timeout and 300 s cycle lockout. Faults latch
+for the lifetime of the exercise. No model state can issue an actual request.
+
+## Bridge review and hardware checklist
+
+Based on [YpsilonTM/homeassistant-addons](https://github.com/YpsilonTM/homeassistant-addons/tree/b2752feb3337e45775c4c141ca920106eec4a946/sigenevlocal2mqtt)
+0.2.1, MIT. Bridge and image unchanged. The unofficial bridge may affect
+warranty or terms. Source review only, no broker or EVAC connected.
+
+- Under `sigen_evac_local`, check availability and status independently.
+  Power is power_w. current/state is a setpoint. Tag states under tag/ID/state
+  for 11213, 11215, 11217 are A/B/C amperes. active_phases counts magnitudes
+  ≥0.3 A. Idle zero does not identify mode. Values can be retained.
+- Tag 12520 names 1_phase, 3_phase, 3_phase_4wire and biphase. This is
+  proprietary feedback. Do not infer wiring or switching support from labels.
+- Record exact model, hardware revision, firmware, vehicle software, bridge
+  commit and HA version privately. Confirm standalone LAN operation and
+  offline behaviour, units, signs, freshness and actual currents independently.
+- Obtain manufacturer conditions and explicit approval before any hardware
+  switching test. Require qualified supervision, verified circuit and vehicle
+  limits, independent interlocks and a persistent reboot-safe lockout first.
+  Verify each permitted mode and both directions if supported. Record plug
+  restrictions, interruption times, current on all phases, restart and faults.
+  Keep automatic switching disabled. No known-good firmware is established.
