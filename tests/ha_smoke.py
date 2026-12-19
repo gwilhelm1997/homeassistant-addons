@@ -7,16 +7,20 @@ from pathlib import Path
 
 from homeassistant import bootstrap, core, loader
 from homeassistant.const import __version__
+from homeassistant.helpers.template import Template
 from homeassistant.util.yaml import load_yaml
 
 ENTITY = "sensor.grenz_evac_suggested_power"
 
 
-async def check(directory):
+async def check(directory, simulate):
     hass = core.HomeAssistant(directory)
     loader.async_setup(hass)
     config = Path(directory, "configuration.yaml")
-    config.write_text("""sensor:
+    if simulate:
+        shutil.copyfile("examples/evac-preview.yaml", config)
+    else:
+        config.write_text("""sensor:
   - platform: grenz_evac
     grid_power: sensor.test_grid
     battery_power: sensor.test_battery
@@ -30,6 +34,15 @@ async def check(directory):
         await hass.async_block_till_done()
         print(__version__, hass.states.get(ENTITY), flush=True)
         assert hass.states.get(ENTITY).state == "0"
+        if simulate:
+            assert hass.states.get(ENTITY).attributes["simulated"]
+            assert hass.states.get("sensor.grenz_evac_suggested_phases").state == "0"
+            dashboard = load_yaml("examples/evac-dashboard.yaml")
+            content = dashboard["views"][0]["cards"][0]["content"]
+            rendered = Template(content, hass).async_render()
+            print(rendered)
+            assert "SIMULATION" in rendered and "insufficient surplus" in rendered
+            return
 
         async def feed(grid, battery):
             hass.states.async_set("sensor.test_grid", grid, {"unit_of_measurement": "kW"})
@@ -52,4 +65,4 @@ async def check(directory):
 with tempfile.TemporaryDirectory() as directory:
     shutil.copytree("custom_components/grenz_evac", Path(directory, "custom_components/grenz_evac"))
     sys.path.insert(0, directory)
-    asyncio.run(check(directory))
+    asyncio.run(check(directory, "--simulate" in sys.argv))

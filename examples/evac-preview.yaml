@@ -1,0 +1,12 @@
+sensor:
+  - platform: grenz_evac
+    simulate: true
+    settings:
+      model_kw: 22
+
+template:
+  - sensor:
+      - name: Grenz EVAC suggested phases
+        unique_id: grenz_evac_preview_phases
+        availability: "{{ has_value('sensor.grenz_evac_suggested_power') }}"
+        state: "{{ state_attr('sensor.grenz_evac_suggested_power', 'phases') }}"

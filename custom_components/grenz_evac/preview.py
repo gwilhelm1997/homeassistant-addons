@@ -66,6 +66,8 @@ class Preview:
             self.values = tuple(r.watts() for r in readings)
             if charger is not None:
                 charger.check(self.values[2])
+            if self.values[2] < 0 or any(abs(x) >= 1e6 for x in self.values):
+                raise ValueError("invalid power range")
             return self.planner.update(now, *self.values)
         except (AttributeError, TypeError, ValueError) as error:
             return self.reject(str(error) or "missing telemetry")

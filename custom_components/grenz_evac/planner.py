@@ -100,6 +100,7 @@ class Planner:
                 self.running = True
                 self.pending = None
             elif not self.running or self.budget < self.mode * s.min_a * s.volts:
+                self.running = False
                 return Plan(0, 0, 0, "waiting for phase change" if switching
                             else "waiting for stable surplus", remaining)
         else:
