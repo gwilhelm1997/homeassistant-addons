@@ -3,10 +3,9 @@ import asyncio
 import shutil
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import voluptuous as vol
 from homeassistant import bootstrap, core, loader
 from homeassistant.const import __version__
 from homeassistant.helpers.template import Template
@@ -27,6 +26,8 @@ async def check(directory, simulate):
     grid_power: sensor.test_grid
     battery_power: sensor.test_battery
     invert_grid: true
+    predbat_status: predbat.status
+    predbat_car_slot: binary_sensor.predbat_car_charging_slot
     settings:
       start_s: 1
 """)
@@ -36,8 +37,11 @@ async def check(directory, simulate):
         await hass.async_block_till_done()
         print(__version__, hass.states.get(ENTITY), flush=True)
         assert hass.states.get(ENTITY).state == "0"
-        from custom_components.grenz_evac.sensor import PLATFORM_SCHEMA
+        from custom_components.grenz_evac.sensor import PLATFORM_SCHEMA, vol
         for invalid in ({"simulate": True, "grid_power": "sensor.a"},
+                        {"simulate": True, "predbat_status": "predbat.status"},
+                        {"grid_power": "sensor.a", "battery_power": "sensor.b",
+                         "predbat_car_slot": "binary_sensor.slot"},
                         {"grid_power": "sensor.a", "battery_power": "sensor.a"},
                         {"simulate": True, "settings": {"max_a": 32}},
                         {"simulate": True, "settings": {"volts": True}},
@@ -69,6 +73,15 @@ async def check(directory, simulate):
                                            {"entity_id": ENTITY}, blocking=True)
             return hass.states.get(ENTITY)
 
+        def plan(mode="Demand", age=0, error=False, state=None, slot="off"):
+            stamp = datetime.now(timezone(timedelta(hours=13))) - timedelta(seconds=age)
+            hass.states.async_set("predbat.status", state or mode, {
+                "run_state": mode, "error": error,
+                "last_updated": stamp.strftime("%Y-%m-%dT%H:%M:%S%z")})
+            hass.states.async_set("binary_sensor.predbat_car_charging_slot", slot)
+
+        assert (await feed("3", "1")).attributes["predbat_pause"] == "Predbat unavailable"
+        plan()
         assert (await feed("3", "0")).state == "0"
         await asyncio.sleep(1.1)
         result = await feed("3.01", "-1")
@@ -78,6 +91,22 @@ async def check(directory, simulate):
         rendered = card.async_render()
         assert "Grid export" in rendered and "Assumed zero" in rendered
         assert "Battery charging" in rendered and "SITE METERS" in rendered
+        assert "Predbat · Demand" in rendered
+        plan("Exporting")
+        result = await feed("6", "1")
+        assert result.state == "0" and result.attributes["predbat_pause"]
+        assert "Predbat · Exporting" in card.async_render()
+        for index, options in enumerate((dict(mode="Charging"), dict(mode="Hold for car"),
+                                         dict(mode=""), dict(age=601), dict(age=-60),
+                                         dict(age=30), dict(error=True), dict(state="Warn: test"),
+                                         dict(slot="on"), dict(slot="unavailable"))):
+            plan(**options)
+            blocked = await feed("5." + str(index), str(index+2))
+            assert blocked.attributes["inputs_valid"] and blocked.attributes["predbat_pause"], options
+            assert blocked.state == "0" and blocked.attributes["budget_w"] is None
+        plan()
+        restarted = await feed("3.01", "-1")
+        assert restarted.state == "0" and restarted.attributes["remaining_s"] == 1
         assert (await feed("3.01", "-1")).state == "0"
         assert "Suggestion paused" in card.async_render()
         assert (await feed("unavailable", "0")).state == "0"

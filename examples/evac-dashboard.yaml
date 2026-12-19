@@ -13,7 +13,7 @@ views:
           {% if has_value(e) %}
           **{{ 'SIMULATION · Synthetic data' if state_attr(e, 'simulated') else 'SITE METERS · Read only' }}**
 
-          {% if state_attr(e, 'inputs_valid') %}
+          {% if state_attr(e, 'inputs_valid') and not state_attr(e, 'predbat_pause') %}
           # {{ states(e) }} W suggested
           {% if states(e) | float(0) > 0 %}
           {{ state_attr(e, 'phases') }} phase{{ 's' if state_attr(e, 'phases') == 3 else '' }} · {{ state_attr(e, 'amps_per_phase') }} A per phase
@@ -23,6 +23,9 @@ views:
           {% endif %}
 
           **{{ state_attr(e, 'reason') }}**
+          {% if state_attr(e, 'predbat_enabled') %}
+          Predbat · {{ state_attr(e, 'predbat_mode') or 'Waiting' }}{% if state_attr(e, 'predbat_age_s') is number %} · {{ state_attr(e, 'predbat_age_s') }} s old{% endif %}
+          {% endif %}
           {% if state_attr(e, 'remaining_s') %}
           Next target · {{ state_attr(e, 'pending_phases') }}φ in at least {{ state_attr(e, 'remaining_s') }} s
           {% endif %}

@@ -17,8 +17,12 @@ SOURCES = ("grid_power", "battery_power", "charger_power")
 
 def validate(config):
     ids = [config[k] for k in SOURCES if k in config]
+    if "predbat_car_slot" in config and "predbat_status" not in config:
+        raise vol.Invalid("predbat_car_slot requires predbat_status")
+    if "predbat_car_slot" in config and not config["predbat_car_slot"].startswith("binary_sensor."):
+        raise vol.Invalid("use a binary sensor for the Predbat car slot")
     if config["simulate"]:
-        if ids:
+        if ids or "predbat_status" in config:
             raise vol.Invalid("simulation cannot mix in site data")
     elif not all(k in config for k in SOURCES[:2]) or len(ids) != len(set(ids)):
         raise vol.Invalid("use distinct grid, battery and optional charger entities")
@@ -37,6 +41,9 @@ PLATFORM_SCHEMA = vol.All(PLATFORM_SCHEMA.extend({
     vol.Optional("invert_grid", default=False): cv.boolean,
     vol.Optional("invert_battery", default=False): cv.boolean,
     vol.Optional("require_measurement_time", default=False): cv.boolean,
+    vol.Optional("predbat_status"): cv.entity_id,
+    vol.Optional("predbat_car_slot"): cv.entity_id,
+    vol.Optional("predbat_max_age_s", default=600): vol.All(int, vol.Range(min=60, max=1800)),
     vol.Optional("settings", default=dict): {vol.Optional(k): int for k in vars(Settings())},
 }), validate)
 
@@ -56,6 +63,58 @@ class SolarPreview(SensorEntity):
         self.preview = Preview(Settings(**config["settings"]))
         self.started = time()
         self.started_clock = monotonic()
+        self.last_plan = None
+
+    def predbat(self, now):
+        """Read only the plan heartbeat and optional slot. Never use forecast watts."""
+        if "predbat_status" not in self.config:
+            return {}
+        info = {"predbat_pause": "Predbat unavailable", "predbat_enabled": True}
+        status = self.hass.states.get(self.config["predbat_status"])
+        if (not status or status.state in ("unavailable", "unknown", "")
+                or status.attributes.get("restored")):
+            return info
+        attrs = status.attributes
+        try:
+            updated = dt_util.parse_datetime(str(attrs.get("last_updated", "")))
+            if updated is None or updated.tzinfo is None:
+                return info
+            stamp = updated.timestamp()
+        except (ValueError, OverflowError, OSError):
+            return info
+        age = now - stamp
+        limit = self.config["predbat_max_age_s"]
+        if not 0 <= age <= limit or (self.last_plan is not None and stamp < self.last_plan):
+            info["predbat_pause"] = "Predbat plan stale or out of order"
+            return info
+        self.last_plan = stamp
+        info["predbat_age_s"] = int(age)
+        if attrs.get("error") is not False or status.state.startswith(("Warn:", "Error:")):
+            info["predbat_pause"] = "Predbat warning or error"
+            return info
+        mode = attrs.get("run_state")
+        if not isinstance(mode, str) or not mode:
+            info["predbat_pause"] = "waiting for Predbat plan"
+            return info
+        info["predbat_mode"] = mode if mode in (
+            "Demand", "Charging", "Exporting", "Hold for car", "Freeze charging",
+            "Freeze exporting", "Hold charging", "Hold exporting", "Read-Only",
+        ) else "Other plan"
+        if mode != "Demand":
+            info["predbat_pause"] = "yielding to Predbat plan"
+            return info
+        if "predbat_car_slot" in self.config:
+            slot = self.hass.states.get(self.config["predbat_car_slot"])
+            if (not slot or slot.state not in ("on", "off") or slot.attributes.get("restored")
+                    or not 0 <= now - slot.last_reported.timestamp() <= limit):
+                info["predbat_pause"] = "Predbat car slot unavailable or stale"
+                return info
+            info["predbat_car_slot"] = slot.state
+            if slot.state == "on":
+                info["predbat_pause"] = "Predbat car slot active"
+                return info
+        info["predbat_pause"] = None
+        return info
 
     def read(self, key, invert=False):
         if self.config[key] == self.entity_id:
@@ -87,6 +146,7 @@ class SolarPreview(SensorEntity):
         clock = monotonic()
         cfg = self.config
         preview = self.preview
+        guard = self.predbat(now)
         try:
             if cfg["simulate"]:
                 inputs = scenario(clock - self.started_clock, now)
@@ -94,7 +154,7 @@ class SolarPreview(SensorEntity):
                 inputs = (self.read("grid_power", cfg["invert_grid"]),
                           self.read("battery_power", cfg["invert_battery"]),
                           self.read("charger_power") if "charger_power" in cfg else Reading(0, now))
-            plan = preview.sample(now, *inputs, clock=clock)
+            plan = preview.sample(now, *inputs, clock=clock, pause=guard.get("predbat_pause"))
         except ValueError as error:
             preview.age = None
             plan = preview.reject(str(error))
@@ -116,4 +176,4 @@ class SolarPreview(SensorEntity):
             battery_power_w=battery,
             grid_import_w=grid, battery_discharge_w=None if battery is None else max(0, battery),
             measured_ev_w=None if assumed else ev, budget_w=preview.planner.budget,
-            model_kw=settings.model_kw)
+            model_kw=settings.model_kw, **guard)
