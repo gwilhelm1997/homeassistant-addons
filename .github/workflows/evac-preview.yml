@@ -19,3 +19,4 @@ jobs:
       - run: python -m pip install -q homeassistant==2026.12.3
       - run: python tests/ha_smoke.py
       - run: python tests/ha_smoke.py --simulate
+        if: ${{ !cancelled() }}

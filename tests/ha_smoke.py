@@ -80,9 +80,10 @@ async def check(directory, simulate):
                 "last_updated": stamp.strftime("%Y-%m-%dT%H:%M:%S%z")})
             hass.states.async_set("binary_sensor.predbat_car_charging_slot", slot)
 
-        assert (await feed("3", "1")).attributes["predbat_pause"] == "Predbat unavailable"
+        assert (await feed("2.9", "1")).attributes["predbat_pause"] == "Predbat unavailable"
         plan()
-        assert (await feed("3", "0")).state == "0"
+        initial = await feed("3", "0")
+        assert initial.state == "0" and initial.attributes["remaining_s"] == 1, initial
         await asyncio.sleep(1.1)
         result = await feed("3.01", "-1")
         print(result, flush=True)

@@ -8,7 +8,7 @@ from custom_components.grenz_evac.preview import Preview, Reading
 
 
 class SolarDays(unittest.TestCase):
-    def replay(self, seed):
+    def replay(self, seed, guarded):
         rng = random.Random(seed)
         fixed = (0, 1, 3, 0, 0)[seed % 5]
         volts = rng.randint(207, 253)
@@ -36,8 +36,14 @@ class SolarDays(unittest.TestCase):
                 meter = (None, Reading(grid, t - 70), Reading(grid, t + 1),
                          Reading(grid, t, retained=True), Reading(float("nan"), t),
                          Reading(grid, t, "kWh"))[fault]
-            p = preview.sample(t, meter, Reading(battery, t), Reading(ev, t))
-            if fault < 6 or budget < (fixed or 1) * cfg.min_a * volts:
+            # Keep sun, household load and fault schedule identical across paired runs.
+            paused = guarded and (t + seed * 60) % 3600 < 600
+            p = preview.sample(t, meter, Reading(battery, t), Reading(ev, t),
+                               pause="Predbat hold" if paused else None)
+            if paused:
+                self.assertIsNone(preview.planner.budget)
+                self.assertEqual(p.remaining_s, 0)
+            if paused or fault < 6 or budget < (fixed or 1) * cfg.min_a * volts:
                 self.assertEqual(p.watts, 0, t)
                 active_since = None
             elif active_since is None:
@@ -61,11 +67,12 @@ class SolarDays(unittest.TestCase):
         self.assertGreater(faults, 0)
 
 
-def day_test(seed):
+def day_test(seed, guarded):
     def run(self):
-        self.replay(seed)
+        self.replay(seed, guarded)
     return run
 
 
 for day in range(1, 51):
-    setattr(SolarDays, f"test_day_{day:02}", day_test(day))
+    setattr(SolarDays, f"test_day_{day:02}", day_test(day, False))
+    setattr(SolarDays, f"test_guarded_day_{day:02}", day_test(day, True))
