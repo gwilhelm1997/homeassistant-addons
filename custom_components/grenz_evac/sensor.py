@@ -8,7 +8,7 @@ from homeassistant.components.sensor import PLATFORM_SCHEMA, SensorEntity
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 
-from .planner import Settings
+from .planner import Settings, export_priority
 from .preview import Preview, Reading, scenario
 
 SCAN_INTERVAL = timedelta(seconds=10)
@@ -17,6 +17,8 @@ SOURCES = ("grid_power", "battery_power", "charger_power")
 
 def validate(config):
     ids = [config[k] for k in SOURCES if k in config]
+    if "predbat_export_rates" in config and "predbat_status" not in config:
+        raise vol.Invalid("predbat_export_rates requires predbat_status")
     if "predbat_car_slot" in config and "predbat_status" not in config:
         raise vol.Invalid("predbat_car_slot requires predbat_status")
     if "predbat_car_slot" in config and not config["predbat_car_slot"].startswith("binary_sensor."):
@@ -42,6 +44,7 @@ PLATFORM_SCHEMA = vol.All(PLATFORM_SCHEMA.extend({
     vol.Optional("invert_battery", default=False): cv.boolean,
     vol.Optional("require_measurement_time", default=False): cv.boolean,
     vol.Optional("predbat_status"): cv.entity_id,
+    vol.Optional("predbat_export_rates"): cv.entity_id,
     vol.Optional("predbat_car_slot"): cv.entity_id,
     vol.Optional("predbat_max_age_s", default=600): vol.All(int, vol.Range(min=60, max=1800)),
     vol.Optional("settings", default=dict): {vol.Optional(k): int for k in vars(Settings())},
@@ -100,6 +103,21 @@ class SolarPreview(SensorEntity):
             "Demand", "Charging", "Exporting", "Hold for car", "Freeze charging",
             "Freeze exporting", "Hold charging", "Hold exporting", "Read-Only",
         ) else "Other plan"
+        if "predbat_export_rates" in self.config:
+            rates = self.hass.states.get(self.config["predbat_export_rates"])
+            info["predbat_pause"] = "export tariff unavailable or stale"
+            if (not rates or rates.attributes.get("restored")
+                    or not 0 <= now - rates.last_reported.timestamp() <= limit):
+                return info
+            try:
+                info["peak_export"] = export_priority(
+                    now, float(rates.state), rates.attributes.get("threshold"),
+                    rates.attributes.get("results"), SCAN_INTERVAL.total_seconds())
+            except (ValueError, TypeError, OverflowError, OSError):
+                return info
+            if info["peak_export"]:
+                info["predbat_pause"] = "peak export priority"
+                return info
         if mode != "Demand":
             info["predbat_pause"] = "yielding to Predbat plan"
             return info

@@ -1,5 +1,7 @@
 """Advisory only. Positive grid = import, positive battery = discharge."""
+from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from math import isfinite
 
 MAX_EV_W = 3 * 16 * 253  # Envelope of the supported vehicle preview.
@@ -54,6 +56,25 @@ class Plan:
 
 def valid(x):
     return type(x) in (float, int) and abs(x) < 1e12 and isfinite(x)
+
+
+def export_priority(now, current, threshold, results, lookahead):
+    """Check Predbat's compressed tariff steps, including the next poll."""
+    if not (valid(current) and valid(threshold) and isinstance(results, Mapping)):
+        raise ValueError("invalid export tariff")
+    points = {}
+    for key, rate in results.items():
+        stamp = datetime.fromisoformat(key)
+        if stamp.tzinfo is None or not valid(rate) or stamp.timestamp() in points:
+            raise ValueError("invalid export interval")
+        points[stamp.timestamp()] = rate
+    end = now + lookahead
+    if not points or min(points) > now or max(points) <= end:
+        raise ValueError("incomplete export tariff")
+    active = max(t for t in points if t <= now)
+    return current >= threshold or any(
+        rate >= threshold for t, rate in points.items() if active <= t <= end
+    )
 
 
 class Planner:

@@ -1,4 +1,4 @@
-# Grenz EVAC solar preview 0.3.0
+# Grenz EVAC solar preview 0.3.1
 
 Read-only Home Assistant companion for the Sigen EVAC 22 4G T2-WH and the
 11 kW variant. Power is a suggestion for a three-phase site and a Model Y
@@ -42,6 +42,7 @@ sensor:
     require_measurement_time: true
     # Optional Predbat integration, see below
     # predbat_status: predbat.status
+    # predbat_export_rates: predbat.rates_export
     # predbat_car_slot: binary_sensor.predbat_car_charging_slot
     # predbat_max_age_s: 600
     # charger_power: sensor.example_measured_ev
@@ -104,9 +105,17 @@ creates a charging schedule, or adds forecast energy to the measured budget.
 | Predbat signal | EVAC response |
 |---|---|
 | Healthy `Demand`, no active configured slot | Apply the normal solar budget and timing rules |
+| Configured export tariff at or above Predbat's high threshold | Reserve all surplus for export even in Demand |
 | Charging, exporting, freezing, holding, holiday or any other plan | Pause and leave that plan alone |
 | Configured car slot on | Yield to Predbat even if there is solar surplus |
 | Missing, stale, future, out-of-order or unhealthy status, or missing configured slot | Pause until valid readings return |
+
+Enable `predbat_export_rates` with `predbat_status` to protect high-rate periods.
+EVAC checks both the current rate and timestamped rate changes through the
+next 10-second poll. The published schedule supplies offsets, weekends and
+exceptions. Missing coverage, invalid rates and stale reports pause the
+preview. A delayed high rate can extend the pause until Predbat refreshes.
+This reserves surplus in the suggestion only. It does not force grid export.
 
 A pause clears pending suggestions and the budget, preserves the in-memory
 phase cooldown and requires fresh stable surplus to resume. Meter values

@@ -27,6 +27,7 @@ async def check(directory, simulate):
     battery_power: sensor.test_battery
     invert_grid: true
     predbat_status: predbat.status
+    predbat_export_rates: predbat.rates_export
     predbat_car_slot: binary_sensor.predbat_car_charging_slot
     settings:
       start_s: 1
@@ -39,6 +40,7 @@ async def check(directory, simulate):
         assert hass.states.get(ENTITY).state == "0"
         from custom_components.grenz_evac.sensor import PLATFORM_SCHEMA, vol
         for invalid in ({"simulate": True, "grid_power": "sensor.a"},
+                        {"simulate": True, "predbat_export_rates": "predbat.rates_export"},
                         {"simulate": True, "predbat_status": "predbat.status"},
                         {"grid_power": "sensor.a", "battery_power": "sensor.b",
                          "predbat_car_slot": "binary_sensor.slot"},
@@ -82,6 +84,15 @@ async def check(directory, simulate):
 
         assert (await feed("2.9", "1")).attributes["predbat_pause"] == "Predbat unavailable"
         plan()
+        def tariff(current, scheduled):
+            now = datetime.now(timezone.utc)
+            hass.states.async_set("predbat.rates_export", current, {
+                "threshold": 22, "results": {
+                    (now - timedelta(hours=1)).isoformat(): scheduled,
+                    (now + timedelta(hours=1)).isoformat(): 15}})
+
+        assert (await feed("2.8", "2")).attributes["predbat_pause"] == "export tariff unavailable or stale"
+        tariff("15", 15)
         initial = await feed("3", "0")
         assert initial.state == "0" and initial.attributes["remaining_s"] == 1, initial
         await asyncio.sleep(1.1)
@@ -93,6 +104,15 @@ async def check(directory, simulate):
         assert "Grid export" in rendered and "Assumed zero" in rendered
         assert "Battery charging" in rendered and "SITE METERS" in rendered
         assert "Predbat · Demand" in rendered
+        assert "Off peak" in rendered
+        for i, prices in enumerate((("15", 22), ("22", 15))):
+            tariff(*prices)
+            peak = await feed(str(12 + i), str(40 + i))
+            assert peak.state == "0" and peak.attributes["peak_export"], peak
+            assert peak.attributes["budget_w"] is None and peak.attributes["remaining_s"] == 0
+            assert "peak export priority" in card.async_render()
+        tariff("15", 15)
+        assert (await feed("12", "42")).attributes["remaining_s"] == 1
         plan("Exporting")
         result = await feed("6", "1")
         assert result.state == "0" and result.attributes["predbat_pause"]
