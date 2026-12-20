@@ -1,7 +1,7 @@
 {
   "domain": "grenz_evac",
   "name": "Grenz EVAC Solar Preview",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "documentation": "https://github.com/gwilhelm1997/homeassistant-addons",
   "codeowners": ["@gwilhelm1997"],
   "iot_class": "local_polling",

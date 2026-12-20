@@ -63,3 +63,32 @@ class MeterLimits(TestCase):
         self.assertEqual((result.watts, result.remaining_s), (0, 0))
         self.assertIsNone(self.preview.planner.budget)
         self.assertIsNone(self.preview.values)
+
+class PhaseHeadroom(TestCase):
+    def test_import_limits(self):
+        for mode in (0, 1, 3):
+            for cap in (-1, 0, 5.99, 6, 6.99, 12, 15.99, 16, 50, float("nan"), True):
+                with self.subTest(mode=mode, cap=cap):
+                    p = Planner(Settings(fixed_phases=mode, start_s=10))
+                    p.update(0, -15000, 0, headroom=16)
+                    self.assertEqual(p.update(10, -15000, 0, headroom=16).amps, 16)
+                    result = p.update(20, -15000, 0, headroom=cap)
+                    expected = min(16, int(cap)) if cap >= 6 else 0
+                    self.assertEqual(result.amps, expected)
+                    self.assertEqual(result.watts, (mode or 3) * 230 * expected)
+                    if not expected:
+                        self.assertEqual(p.update(30, -15000, 0, headroom=16).watts, 0)
+                        self.assertEqual(p.update(40, -15000, 0, headroom=16).amps, 16)
+
+    def test_phase_cap_during_switch_and_peak(self):
+        p = Preview(Settings(start_s=10))
+        def sample(t, grid, cap, pause=None):
+            return p.sample(t, Reading(grid,t), Reading(0,t), Reading(0,t),
+                            headroom=cap, pause=pause)
+        sample(0, -3000, 16)
+        self.assertEqual(sample(10, -3000, 16).amps, 11)
+        self.assertEqual(sample(20, -12000, 7).amps, 7)
+        self.assertEqual(sample(30, -12000, 0, "peak export priority").reason,
+                         "peak export priority")
+        self.assertIsNone(p.planner.pending)
+        self.assertEqual(sample(40, -12000, 16).watts, 0)

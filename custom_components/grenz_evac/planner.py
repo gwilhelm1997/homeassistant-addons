@@ -91,7 +91,7 @@ class Planner:
         self.budget = budget
         return Plan(0, 0, 0, reason)
 
-    def update(self, now, grid, battery, ev=0):
+    def update(self, now, grid, battery, ev=0, *, headroom=None):
         if not valid(now) or (self.last is not None and now <= self.last):
             return self.stop("invalid or out-of-order time")
         if self.last is not None and now - self.last > 30:
@@ -101,6 +101,8 @@ class Planner:
                 or not 0 <= ev <= MAX_EV_W):
             return self.stop("invalid telemetry")
         s = self.settings
+        if headroom is not None and (not valid(headroom) or headroom < s.min_a):
+            return self.stop("phase import limit")
         gross = ev - grid - max(0, battery)
         self.budget = max(0, gross - s.reserve_w)
         if self.budget < (s.fixed_phases or 1) * s.min_a * s.volts:
@@ -130,5 +132,8 @@ class Planner:
             self.pending = None
         unit = self.mode * s.volts
         amps = min(s.max_a, int(self.budget // unit))
+        if headroom is not None and amps > headroom:
+            amps = int(headroom)
+            return Plan(self.mode, amps, amps * unit, "phase import cap", remaining)
         return Plan(self.mode, amps, amps * unit,
                     "phase change pending" if remaining else "solar surplus", remaining)

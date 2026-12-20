@@ -23,6 +23,9 @@ views:
           {% endif %}
 
           **{{ state_attr(e, 'reason') }}**
+          {% if state_attr(e, 'phase_headroom_a') is number %}
+          Tightest phase · {{ state_attr(e, 'phase_headroom_a') | round(1) }} A available
+          {% endif %}
           {% if state_attr(e, 'peak_export') is not none %}
           Export priority · {{ 'Peak — charging paused' if state_attr(e, 'peak_export') else 'Off peak' }}
           {% endif %}

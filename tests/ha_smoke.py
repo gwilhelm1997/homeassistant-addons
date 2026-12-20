@@ -24,6 +24,7 @@ async def check(directory, simulate):
         config.write_text("""sensor:
   - platform: grenz_evac
     grid_power: sensor.test_grid
+    phase_headroom: sensor.test_cap
     battery_power: sensor.test_battery
     invert_grid: true
     predbat_status: predbat.status
@@ -93,9 +94,16 @@ async def check(directory, simulate):
 
         assert (await feed("2.8", "2")).attributes["predbat_pause"] == "export tariff unavailable or stale"
         tariff("15", 15)
+        assert (await feed("3.2", "3")).state == "0"
+        def capacity(value, **attrs):
+            hass.states.async_set("sensor.test_cap", value, {
+                "unit_of_measurement": "A", "measurement_time": datetime.now(timezone.utc).isoformat(),
+                **attrs})
+        capacity(16)
         initial = await feed("3", "0")
         assert initial.state == "0" and initial.attributes["remaining_s"] == 1, initial
         await asyncio.sleep(1.1)
+        capacity(16)
         result = await feed("3.01", "-1")
         print(result, flush=True)
         assert float(result.state) == 2760 and result.attributes["preview_only"]
@@ -105,6 +113,14 @@ async def check(directory, simulate):
         assert "Battery charging" in rendered and "SITE METERS" in rendered
         assert "Predbat · Demand" in rendered
         assert "Off peak" in rendered
+        capacity(7.9)
+        limited = await feed("3.02", "-2")
+        assert float(limited.state) == 1610 and "Tightest phase" in card.async_render()
+        assert (await feed("3.03", "-3")).state == "0"
+        capacity(16, unit_of_measurement="W")
+        assert not (await feed("3.04", "-4")).attributes["inputs_valid"]
+        capacity(16, measurement_time=(datetime.now(timezone.utc)-timedelta(seconds=11)).isoformat())
+        assert not (await feed("3.05", "-5")).attributes["inputs_valid"]
         for i, prices in enumerate((("15", 22), ("22", 15))):
             tariff(*prices)
             peak = await feed(str(12 + i), str(40 + i))
@@ -112,9 +128,11 @@ async def check(directory, simulate):
             assert peak.attributes["budget_w"] is None and peak.attributes["remaining_s"] == 0
             assert "peak export priority" in card.async_render()
         tariff("15", 15)
+        capacity(16)
         recovery = await feed("12", "42")
         assert recovery.state == "0" and recovery.attributes["pending_phases"] == 3, recovery
         assert 90 <= recovery.attributes["remaining_s"] <= 300, recovery
+        capacity(16)
         assert (await feed("3", "43")).attributes["remaining_s"] == 1
         plan("Exporting")
         result = await feed("6", "1")
@@ -129,6 +147,7 @@ async def check(directory, simulate):
             assert blocked.attributes["inputs_valid"] and blocked.attributes["predbat_pause"], options
             assert blocked.state == "0" and blocked.attributes["budget_w"] is None
         plan()
+        capacity(16)
         restarted = await feed("3.01", "-1")
         assert restarted.state == "0" and restarted.attributes["remaining_s"] == 1
         assert (await feed("3.01", "-1")).state == "0"
@@ -140,7 +159,9 @@ async def check(directory, simulate):
             result = await feed("3", "1", **attrs)
             assert not result.attributes["inputs_valid"], attrs
         stamp = datetime.now(timezone.utc).isoformat()
+        capacity(16)
         assert (await feed("3", "2", measurement_time=stamp)).attributes["inputs_valid"]
+        capacity(16)
         assert not (await feed("4", "3", measurement_time=stamp)).attributes["inputs_valid"]
     finally:
         await hass.async_stop()

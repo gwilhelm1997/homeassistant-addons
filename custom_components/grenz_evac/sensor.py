@@ -8,7 +8,7 @@ from homeassistant.components.sensor import PLATFORM_SCHEMA, SensorEntity
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 
-from .planner import Settings, export_priority
+from .planner import Settings, export_priority, valid
 from .preview import Preview, Reading, scenario
 
 SCAN_INTERVAL = timedelta(seconds=10)
@@ -16,7 +16,7 @@ SOURCES = ("grid_power", "battery_power", "charger_power")
 
 
 def validate(config):
-    ids = [config[k] for k in SOURCES if k in config]
+    ids = [config[k] for k in (*SOURCES, "phase_headroom") if k in config]
     if "predbat_export_rates" in config and "predbat_status" not in config:
         raise vol.Invalid("predbat_export_rates requires predbat_status")
     if "predbat_car_slot" in config and "predbat_status" not in config:
@@ -39,6 +39,7 @@ def validate(config):
 
 PLATFORM_SCHEMA = vol.All(PLATFORM_SCHEMA.extend({
     **{vol.Optional(k): cv.entity_id for k in SOURCES},
+    vol.Optional("phase_headroom"): cv.entity_id,
     vol.Optional("simulate", default=False): cv.boolean,
     vol.Optional("invert_grid", default=False): cv.boolean,
     vol.Optional("invert_battery", default=False): cv.boolean,
@@ -67,6 +68,7 @@ class SolarPreview(SensorEntity):
         self.started = time()
         self.started_clock = monotonic()
         self.last_plan = None
+        self.last_headroom = None
 
     def predbat(self, now):
         """Read only the plan heartbeat and optional slot. Never use forecast watts."""
@@ -165,6 +167,7 @@ class SolarPreview(SensorEntity):
         cfg = self.config
         preview = self.preview
         guard = self.predbat(now)
+        cap = None
         try:
             if cfg["simulate"]:
                 inputs = scenario(clock - self.started_clock, now)
@@ -172,7 +175,17 @@ class SolarPreview(SensorEntity):
                 inputs = (self.read("grid_power", cfg["invert_grid"]),
                           self.read("battery_power", cfg["invert_battery"]),
                           self.read("charger_power") if "charger_power" in cfg else Reading(0, now))
-            plan = preview.sample(now, *inputs, clock=clock, pause=guard.get("predbat_pause"))
+                if "phase_headroom" in cfg and not guard.get("predbat_pause"):
+                    reading = self.read("phase_headroom")
+                    if (reading.unit != "A" or reading.retained is not False
+                            or not valid(reading.value) or not 0 <= reading.value <= 1000
+                            or not 0 <= now - reading.stamp <= 10
+                            or (self.last_headroom is not None and reading.stamp <= self.last_headroom)):
+                        raise ValueError("invalid or stale phase headroom")
+                    self.last_headroom = reading.stamp
+                    cap = reading.value
+            plan = preview.sample(now, *inputs, clock=clock, pause=guard.get("predbat_pause"),
+                                  headroom=cap)
         except ValueError as error:
             preview.age = None
             plan = preview.reject(str(error))
@@ -186,7 +199,7 @@ class SolarPreview(SensorEntity):
         self._attr_native_value = plan.watts
         self._attr_extra_state_attributes = dict(
             preview_only=True, simulated=cfg["simulate"], phases=plan.phases,
-            amps_per_phase=plan.amps, reason=plan.reason,
+            amps_per_phase=plan.amps, reason=plan.reason, phase_headroom_a=cap,
             remaining_s=ceil(plan.remaining_s), oldest_source_s=preview.age,
             pending_phases=pending[0] if pending else None,
             inputs_valid=preview.values is not None, assumed_zero_ev=assumed,

@@ -1,10 +1,21 @@
-# Grenz EVAC solar preview 0.3.1
+# Grenz EVAC solar preview 0.4.0
 
 Read-only Home Assistant companion for the Sigen EVAC 22 4G T2-WH and the
 11 kW variant. Power is a suggestion for a three-phase site and a Model Y
 RWD under conservative assumptions. No control services, broker connection,
 cloud, inverter, vehicle account or charger required. Never automate a charger
-from these states. They provide no electrical protection or phase headroom check.
+from these states. They provide no electrical protection.
+
+For a site with an external phase guard, set `phase_headroom: sensor.example_spare_amps`
+alongside `grid_power`. Supply the minimum additional whole-site allowance
+in A per phase across all possible connections, accounting for both current
+and power constraints on each phase. Include the oldest source timestamp
+as `measurement_time` with an explicit offset. Without it HA last_updated is
+used. Missing, repeated or older than ten seconds pauses the suggestion.
+Below minimum current the preview stops and requires a stable restart.
+The cap applies even in single-phase mode and gives no credit for existing
+EV draw. If omitted there is no per-phase check. Predbat and other loads
+need independent enforcement at their own controls.
 
 ## Try synthetic data first
 

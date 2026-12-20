@@ -54,7 +54,8 @@ class Preview:
         self.values = None
         return self.planner.stop(reason)
 
-    def sample(self, now, grid, battery, ev, charger=None, *, clock=None, pause=None):
+    def sample(self, now, grid, battery, ev, charger=None, *, clock=None, pause=None,
+               headroom=None):
         self.age = None
         try:
             readings = (grid, battery, ev)
@@ -91,7 +92,8 @@ class Preview:
                 raise ValueError("invalid power range")
             if pause:
                 return self.planner.stop(pause)
-            return self.planner.update(now if clock is None else clock, *self.values)
+            return self.planner.update(now if clock is None else clock, *self.values,
+                                       headroom=headroom)
         except (AttributeError, TypeError, ValueError) as error:
             return self.reject(str(error) or "missing telemetry")
 
