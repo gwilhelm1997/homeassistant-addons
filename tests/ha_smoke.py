@@ -112,7 +112,10 @@ async def check(directory, simulate):
             assert peak.attributes["budget_w"] is None and peak.attributes["remaining_s"] == 0
             assert "peak export priority" in card.async_render()
         tariff("15", 15)
-        assert (await feed("12", "42")).attributes["remaining_s"] == 1
+        recovery = await feed("12", "42")
+        assert recovery.state == "0" and recovery.attributes["pending_phases"] == 3, recovery
+        assert 90 <= recovery.attributes["remaining_s"] <= 300, recovery
+        assert (await feed("3", "43")).attributes["remaining_s"] == 1
         plan("Exporting")
         result = await feed("6", "1")
         assert result.state == "0" and result.attributes["predbat_pause"]
