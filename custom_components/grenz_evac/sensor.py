@@ -77,7 +77,7 @@ class SolarPreview(SensorEntity):
         self.last_plan = None
         self.last_headroom = None
 
-    def options(self):
+    def read_settings(self):
         values = dict(self.config["settings"])
         for name, entity in self.config["setting_entities"].items():
             state = self.hass.states.get(entity)
@@ -195,7 +195,7 @@ class SolarPreview(SensorEntity):
         applied = None
         cap = None
         try:
-            options, age, lookahead = self.options()
+            options, age, lookahead = self.read_settings()
             applied = dict(vars(options), predbat_max_age_s=age, export_lookahead_s=lookahead)
             if options != preview.planner.settings:
                 # Keep meter timestamps and phase cooldown across adjustments.
