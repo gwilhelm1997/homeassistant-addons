@@ -70,7 +70,7 @@ class ModeTests(TestCase):
                 self.assertEqual(self.run_at(25).command, "SET_CURRENT")
 
     def test_every_mode_and_phase(self):
-        for mode in ("SOLAR", "OFF_PEAK", "BOOST", "PAUSE"):
+        for mode in ("SOLAR", "OFF_PEAK", "BOOST", "BYPASS", "PAUSE"):
             for i in range(3):
                 for bad in (None, True, -1, 0, 5.99, float("nan"), 99):
                     limits = [16]*3
@@ -139,6 +139,42 @@ class AllocationTests(TestCase):
 
 
 class RehearsalTests(TestCase):
+    def test_bypass_without_tariff_or_predbat_still_obeys_grid_and_target(self):
+        from evac_control import Rehearsal
+        sim = Rehearsal(0)
+        request = dict(state="BYPASS:80", last_changed=at(1), attributes={})
+        def tick(t, a=0, **args):
+            return sim.tick(t, frame(t, a, **args), request, None, None, None)["state"]
+        self.assertEqual(tick(5, allocation_stamp=None), "No grid allocation")
+        self.assertEqual(tick(10), "Setting current")
+        self.assertEqual(tick(15), "Starting")
+        self.assertEqual(tick(20, 12), "Charging")
+        self.assertEqual(tick(25, 12, phase_limits=(16, 4, 16)), "Stopping")
+        self.assertEqual(tick(30), "Stopped")
+        self.assertEqual(tick(35), "Setting current")
+        self.assertEqual(tick(40), "Starting")
+        self.assertEqual(tick(45, 12, vehicle_soc=80), "Stopping")
+        self.assertEqual(tick(50, vehicle_soc=80), "Target reached")
+        self.assertEqual([p for _, p, _ in sim.messages], ["12","START","STOP"]*2)
+
+    def test_only_bypass_overrides_peak_and_leaving_it_restores_peak(self):
+        def peak(t, mode, a=0):
+            return frame(t, a, request=mode+":80", predbat="Exporting", export_rate=25,
+                         low_slot=True, grid=Reading(-10000,t))
+        for mode in ("BOOST", "OFF_PEAK", "SOLAR"):
+            c = Controller()
+            self.assertEqual(c.step(0, peak(0, mode)), Result("Peak export"))
+            self.assertEqual(c.step(5, peak(5, "BYPASS")).command, "SET_CURRENT")
+            self.assertEqual(c.step(10, peak(10, "BYPASS")).command, "START")
+            self.assertEqual(c.step(15, peak(15, "BYPASS", 12)).state, "Charging")
+            self.assertEqual(c.step(20, peak(20, mode, 12)).command, "STOP")
+
+    def test_bypass_keeps_faults_and_stale_grid_blocks(self):
+        for bad in (dict(override=True), dict(vehicle_soc=None), dict(allocation_stamp=-11),
+                    dict(charger=None), dict(phase_limits=None)):
+            self.assertIn(Controller().step(0, frame(0, request="BYPASS:80", **bad)).command,
+                          ("", "STOP"))
+
     def test_watch_to_broker_and_back(self):
         from evac_control import Rehearsal
         sim = Rehearsal(0)

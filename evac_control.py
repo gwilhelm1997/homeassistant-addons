@@ -65,6 +65,7 @@ class Controller:
         self.solar = Planner(Settings(fixed_phases=3))
         self.last = self.deadline = self.completed = self.timestamps = None
         self.starts = []
+        self.last_plan = None
         self.phase = "idle"
         self.amps = 0
         self.fault = None
@@ -109,7 +110,7 @@ class Controller:
                 return self.fail("conflicting stop feedback")
             if not running and not f.stopped and self.phase not in ("starting", "stopping"):
                 return self.fail("stop not confirmed")
-            match = re.fullmatch(r"(SOLAR|OFF_PEAK|BOOST|PAUSE):([1-9][0-9]?|100)", f.request)
+            match = re.fullmatch(r"(SOLAR|OFF_PEAK|BOOST|BYPASS|PAUSE):([1-9][0-9]?|100)", f.request)
             if not match:
                 return self.fail("invalid request")
             mode, target = match[1], int(match[2])
@@ -130,11 +131,15 @@ class Controller:
                 return self.stop(now, "Stopped", not f.stopped)
             if self.phase == "running" and not running:
                 return self.fail("unexpected stop")
-            stamps = (f.soc_stamp, f.plan_stamp, f.allocation_stamp)
+            stamps = (f.soc_stamp, f.allocation_stamp)
             if all(valid(s) and s <= now for s in stamps):
                 if self.timestamps and any(a < b for a, b in zip(stamps, self.timestamps)):
                     return self.fail("out-of-order telemetry")
                 self.timestamps = stamps
+            if mode != "BYPASS" and valid(f.plan_stamp) and f.plan_stamp <= now:
+                if self.last_plan is not None and f.plan_stamp < self.last_plan:
+                    return self.fail("out-of-order plan")
+                self.last_plan = f.plan_stamp
             desired, reason = self.allowance(now, f, mode, watts)
             if desired < 6:
                 return self.stop(now, reason, running, reset_solar=False)
@@ -173,13 +178,14 @@ class Controller:
             self.solar.stop(reason)
             return 0, reason
 
-        if (f.error is not False or not valid(f.plan_stamp) or not 0 <= now-f.plan_stamp <= 600
-                or f.predbat not in ("Demand", "Charging", "Hold charging", "Hold for car",
-                                     "Exporting", "Hold exporting", "Freeze exporting")):
-            return block("Predbat unavailable")
-        if (f.predbat in ("Exporting", "Hold exporting", "Freeze exporting")
-                or export_priority(now, f.export_rate, f.export_threshold, f.export_steps, 30)):
-            return block("Peak export")
+        if mode != "BYPASS":
+            if (f.error is not False or not valid(f.plan_stamp) or not 0 <= now-f.plan_stamp <= 600
+                    or f.predbat not in ("Demand", "Charging", "Hold charging", "Hold for car",
+                                         "Exporting", "Hold exporting", "Freeze exporting")):
+                return block("Predbat unavailable")
+            if (f.predbat in ("Exporting", "Hold exporting", "Freeze exporting")
+                    or export_priority(now, f.export_rate, f.export_threshold, f.export_steps, 30)):
+                return block("Peak export")
         if (not valid(f.allocation_stamp) or not 0 <= now-f.allocation_stamp <= 10
                 or not isinstance(f.phase_limits, tuple) or len(f.phase_limits) != 3
                 or not all(valid(a) and 0 <= a <= 60 for a in f.phase_limits)):
@@ -234,7 +240,7 @@ class Rehearsal:
                 raise ValueError("new request required")
             self.changed = changed
             raw = request["state"]
-            if isinstance(raw, str) and raw.startswith("PAUSE:"):
+            if isinstance(raw, str) and raw.startswith(("PAUSE:", "BYPASS:")):
                 sample = replace(frame, request=raw)
             else:
                 attrs = status["attributes"]

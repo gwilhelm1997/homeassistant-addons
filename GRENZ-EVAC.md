@@ -191,7 +191,7 @@ warranty or terms. Source review only, no broker or EVAC connected.
   restrictions, interruption times, current on all phases, restart and faults.
   Keep automatic switching disabled. No known-good firmware is established.
 
-## Four-mode controller rehearsal
+## Five-mode controller rehearsal
 
 Run `python -B -m unittest discover -s tests -p "test_grenz_control.py"` from the
 repository root. The controller in `evac_control.py` runs separately from the
@@ -203,15 +203,18 @@ The demonstration uses a fixed three-phase connection and no phase commands.
 
 | Request | Action when permitted |
 | --- | --- |
-| BOOST | Ask for the allocated current without waiting for surplus or cheap rates. |
+| BOOST | Charge now without waiting for surplus or cheap rates. Pause for peak export. |
+| BYPASS | Charge even during peak export. Ignore solar, price and Predbat schedules. Keep per-phase import limits. |
 | OFF_PEAK | Charge inside the Predbat low-rate slot. |
 | SOLAR | Require stable surplus net of house battery discharge in Demand. |
 | PAUSE | Request stop even without a vehicle percentage or grid allowance. |
 
 A request includes a target from 1 through 100. Target completion holds until
-a different request. All starts require fresh vehicle SOC, an allowed Predbat
-state, tariff coverage through the next 30 seconds and a current allocation
-on each phase. A peak or insufficient allocation stops charging. Eligible
+a different request. All starts require fresh vehicle SOC, verified charger
+feedback and a current allocation on each phase. Insufficient allocation
+stops charging. Except in Bypass, starts also require an allowed Predbat
+state and tariff coverage through the next 30 seconds. Switching from Bypass
+to another charging mode restores peak export priority immediately. Eligible
 requests resume after verified stop and a new current acknowledgement.
 Faults require investigation and a newly armed session.
 
