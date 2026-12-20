@@ -190,3 +190,37 @@ warranty or terms. Source review only, no broker or EVAC connected.
   Verify each permitted mode and both directions if supported. Record plug
   restrictions, interruption times, current on all phases, restart and faults.
   Keep automatic switching disabled. No known-good firmware is established.
+
+## Four-mode controller rehearsal
+
+Run `python -B -m unittest discover -s tests -p "test_grenz_control.py"` from the
+repository root. The controller in `evac_control.py` runs separately from the
+read-only integration. Rehearsal.tick takes normalized device feedback and HA
+state dictionaries for the request, Predbat status, export tariff and low-rate
+slot. Use ISO timestamps with offsets. Only pass a new request after explicit
+arming for this plug session. The plan timestamp must cover all tariff inputs.
+The demonstration uses a fixed three-phase connection and no phase commands.
+
+| Request | Action when permitted |
+| --- | --- |
+| BOOST | Ask for the allocated current without waiting for surplus or cheap rates. |
+| OFF_PEAK | Charge inside the Predbat low-rate slot. |
+| SOLAR | Require stable surplus net of house battery discharge in Demand. |
+| PAUSE | Request stop even without a vehicle percentage or grid allowance. |
+
+A request includes a target from 1 through 100. Target completion holds until
+a different request. All starts require fresh vehicle SOC, an allowed Predbat
+state, tariff coverage through the next 30 seconds and a current allocation
+on each phase. A peak or insufficient allocation stops charging. Eligible
+requests resume after verified stop and a new current acknowledgement.
+Faults require investigation and a newly armed session.
+
+The test adapter records non-retained current/set and command messages only
+in memory under simulation/. Feedback always carries commissioned=false.
+Never route those messages to real hardware. A commissioning adapter still
+needs independent fail-stop behaviour, verified units, identity and freshness,
+an authoritative stop signal, and a single site allocator. The allocator must
+include pending loads and reserve capacity until stop is confirmed. Only the
+remainder can go to other loads. The conservative example gives no credit for
+measured EV current and can curtail early. The tests do not establish device
+compatibility, charging speed, vehicle SOC accuracy or electrical protection.
