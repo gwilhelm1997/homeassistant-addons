@@ -21,7 +21,16 @@ async def check(directory, simulate):
     if simulate:
         shutil.copyfile("examples/evac-preview.yaml", config)
     else:
-        config.write_text("""sensor:
+        config.write_text("""template: !include request.yaml
+input_text:
+  example_ev_request:
+    initial: "SOLAR:80"
+input_number:
+  example_reserve:
+    min: 0
+    max: 5000
+    initial: 250
+sensor:
   - platform: grenz_evac
     grid_power: sensor.test_grid
     phase_headroom: sensor.test_cap
@@ -32,7 +41,10 @@ async def check(directory, simulate):
     predbat_car_slot: binary_sensor.predbat_car_charging_slot
     settings:
       start_s: 1
+    setting_entities:
+      reserve_w: input_number.example_reserve
 """)
+        shutil.copyfile("examples/evac-request.yaml", Path(directory, "request.yaml"))
     assert await bootstrap.async_from_config_dict(load_yaml(str(config)), hass)
     await hass.async_start()
     try:
@@ -68,6 +80,24 @@ async def check(directory, simulate):
             hass.states.async_set(ENTITY, "unavailable")
             assert "Preview unavailable" in card.async_render()
             return
+
+        async def change(domain, action, entity, **kwargs):
+            await hass.services.async_call(domain, action, {"entity_id": entity, **kwargs}, blocking=True)
+            await hass.async_block_till_done()
+
+        request = "input_text.example_ev_request"
+        mode_id, target_id = "select.grenz_evac_mode", "number.grenz_evac_target"
+        assert hass.states.get(mode_id).state == "Solar"
+        for option in ("Off-peak", "Boost", "Bypass", "Pause", "Solar"):
+            await change("select", "select_option", mode_id, option=option)
+            assert hass.states.get(request).state == option.upper().replace("-", "_") + ":80"
+        await change("number", "set_value", target_id, value=98)
+        assert hass.states.get(request).state == "SOLAR:98"
+        await change("input_text", "set_value", request, value="BYPASS:75")
+        assert hass.states.get(mode_id).state == "Bypass"
+        assert float(hass.states.get(target_id).state) == 75
+        await change("input_text", "set_value", request, value="bad")
+        assert hass.states.get(mode_id).state == hass.states.get(target_id).state == "unavailable"
 
         async def feed(grid, battery, **attrs):
             hass.states.async_set("sensor.test_grid", grid, {"unit_of_measurement": "kW", **attrs})
@@ -163,6 +193,14 @@ async def check(directory, simulate):
         assert (await feed("3", "2", measurement_time=stamp)).attributes["inputs_valid"]
         capacity(16)
         assert not (await feed("4", "3", measurement_time=stamp)).attributes["inputs_valid"]
+        await change("input_number", "set_value", "input_number.example_reserve", value=1500)
+        capacity(16)
+        changed = await feed("2", "4")
+        assert changed.attributes["applied_settings"]["reserve_w"] == 1500
+        assert changed.state == "0" and changed.attributes["budget_w"] == 496
+        hass.states.async_set("input_number.example_reserve", "unavailable")
+        invalid = await feed("12", "5")
+        assert invalid.state == "0" and not invalid.attributes["settings_valid"]
     finally:
         await hass.async_stop()
 

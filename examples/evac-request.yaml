@@ -1,0 +1,36 @@
+# Append to template entries. Replace input_text.example_ev_request with the existing request helper.
+- select:
+    - name: Grenz EVAC mode
+      unique_id: grenz_evac_mode
+      icon: mdi:ev-station
+      availability: &valid_request >-
+        {{ states('input_text.example_ev_request') is match('^(SOLAR|OFF_PEAK|BOOST|BYPASS|PAUSE):([1-9][0-9]?|100)$') }}
+      options: "{{ ['Solar', 'Off-peak', 'Boost', 'Bypass', 'Pause'] }}"
+      state: >-
+        {{ states('input_text.example_ev_request').split(':')[0] | replace('_', '-') | capitalize }}
+      select_option:
+        - condition: template
+          value_template: *valid_request
+        - action: input_text.set_value
+          target:
+            entity_id: input_text.example_ev_request
+          data:
+            value: "{{ (option | upper | replace('-', '_')) ~ ':' ~ states('input_text.example_ev_request').split(':')[1] }}"
+  number:
+    - name: Grenz EVAC target
+      unique_id: grenz_evac_target
+      icon: mdi:battery-charging-80
+      availability: *valid_request
+      unit_of_measurement: "%"
+      min: 1
+      max: 100
+      step: 1
+      state: "{{ states('input_text.example_ev_request').split(':')[-1] | int(0) }}"
+      set_value:
+        - condition: template
+          value_template: *valid_request
+        - action: input_text.set_value
+          target:
+            entity_id: input_text.example_ev_request
+          data:
+            value: "{{ states('input_text.example_ev_request').split(':')[0] ~ ':' ~ (value | int) }}"

@@ -13,9 +13,15 @@ from .preview import Preview, Reading, scenario
 
 SCAN_INTERVAL = timedelta(seconds=10)
 SOURCES = ("grid_power", "battery_power", "charger_power")
+TUNABLE = (*vars(Settings()), "predbat_max_age_s", "export_lookahead_s")
 
 
 def validate(config):
+    helpers = config["setting_entities"]
+    if (config["simulate"] and helpers or
+            any(not entity.startswith(("input_number.", "input_select.")) for entity in helpers.values())
+            or len(set(helpers.values())) != len(helpers)):
+        raise vol.Invalid("use distinct number or select helpers on a site preview")
     ids = [config[k] for k in (*SOURCES, "phase_headroom") if k in config]
     if "predbat_export_rates" in config and "predbat_status" not in config:
         raise vol.Invalid("predbat_export_rates requires predbat_status")
@@ -49,6 +55,7 @@ PLATFORM_SCHEMA = vol.All(PLATFORM_SCHEMA.extend({
     vol.Optional("predbat_car_slot"): cv.entity_id,
     vol.Optional("predbat_max_age_s", default=600): vol.All(int, vol.Range(min=60, max=1800)),
     vol.Optional("settings", default=dict): {vol.Optional(k): int for k in vars(Settings())},
+    vol.Optional("setting_entities", default=dict): {vol.Optional(k): cv.entity_id for k in TUNABLE},
 }), validate)
 
 
@@ -70,7 +77,26 @@ class SolarPreview(SensorEntity):
         self.last_plan = None
         self.last_headroom = None
 
-    def predbat(self, now):
+    def options(self):
+        values = dict(self.config["settings"])
+        for name, entity in self.config["setting_entities"].items():
+            state = self.hass.states.get(entity)
+            if state is None or state.attributes.get("restored"):
+                raise ValueError(f"missing {name}")
+            try:
+                value = float(state.state)
+                if not value.is_integer():
+                    raise ValueError
+                values[name] = int(value)
+            except (ValueError, OverflowError):
+                raise ValueError(f"invalid {name}") from None
+        age = values.pop("predbat_max_age_s", self.config["predbat_max_age_s"])
+        lookahead = values.pop("export_lookahead_s", 10)
+        if not 60 <= age <= self.config["predbat_max_age_s"] or not 10 <= lookahead <= 1800:
+            raise ValueError("invalid Predbat timing")
+        return Settings(**values), age, lookahead
+
+    def predbat(self, now, limit, lookahead):
         """Read only the plan heartbeat and optional slot. Never use forecast watts."""
         if "predbat_status" not in self.config:
             return {}
@@ -88,7 +114,6 @@ class SolarPreview(SensorEntity):
         except (ValueError, OverflowError, OSError):
             return info
         age = now - stamp
-        limit = self.config["predbat_max_age_s"]
         if not 0 <= age <= limit or (self.last_plan is not None and stamp < self.last_plan):
             info["predbat_pause"] = "Predbat plan stale or out of order"
             return info
@@ -114,7 +139,7 @@ class SolarPreview(SensorEntity):
             try:
                 info["peak_export"] = export_priority(
                     now, float(rates.state), rates.attributes.get("threshold"),
-                    rates.attributes.get("results"), SCAN_INTERVAL.total_seconds())
+                    rates.attributes.get("results"), lookahead)
             except (ValueError, TypeError, OverflowError, OSError):
                 return info
             if info["peak_export"]:
@@ -166,9 +191,17 @@ class SolarPreview(SensorEntity):
         clock = monotonic()
         cfg = self.config
         preview = self.preview
-        guard = self.predbat(now)
+        guard = {}
+        applied = None
         cap = None
         try:
+            options, age, lookahead = self.options()
+            applied = dict(vars(options), predbat_max_age_s=age, export_lookahead_s=lookahead)
+            if options != preview.planner.settings:
+                # Keep meter timestamps and phase cooldown across adjustments.
+                preview.planner.stop("settings changed")
+                preview.planner.settings = options
+            guard = self.predbat(now, age, lookahead)
             if cfg["simulate"]:
                 inputs = scenario(clock - self.started_clock, now)
             else:
@@ -199,6 +232,7 @@ class SolarPreview(SensorEntity):
         self._attr_native_value = plan.watts
         self._attr_extra_state_attributes = dict(
             preview_only=True, simulated=cfg["simulate"], phases=plan.phases,
+            applied_settings=applied, settings_valid=applied is not None,
             amps_per_phase=plan.amps, reason=plan.reason, phase_headroom_a=cap,
             remaining_s=ceil(plan.remaining_s), oldest_source_s=preview.age,
             pending_phases=pending[0] if pending else None,
